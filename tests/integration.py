@@ -267,6 +267,7 @@ def main():
             (work / "jellyfin").mkdir()
             (work / "cache").mkdir()
             run("docker", "run", "-d", "--name", name, "--network", network,
+                "--user", f"{os.getuid()}:{os.getgid()}",
                 "--add-host", f"plex.tv:{address}", "--add-host", f"clients.plex.tv:{address}",
                 "--add-host", f"{hostname}:{address}", "-p", "127.0.0.1::8096",
                 "-e", "SSL_CERT_FILE=/fixture.crt", "-v", f"{work / 'tls.pem'}:/fixture.crt:ro",
