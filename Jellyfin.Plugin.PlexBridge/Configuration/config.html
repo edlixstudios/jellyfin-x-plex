@@ -16,12 +16,13 @@
                 <a data-view="link" hidden target="_blank" rel="noopener noreferrer">Bei Plex anmelden</a>
             </div>
             <div data-view="connected" hidden>
+                <p data-view="selection"></p>
                 <form data-view="form">
                     <fieldset>
                         <legend>Plex-Bibliotheken</legend>
                         <div data-view="sources"></div>
                     </fieldset>
-                    <button is="emby-button" class="raised button-submit" type="submit">Auswahl speichern und importieren</button>
+                    <button is="emby-button" class="raised button-submit" type="submit" disabled>Auswahl speichern und importieren</button>
                 </form>
                 <button is="emby-button" class="raised" type="button" data-action="refresh">Bibliotheken neu laden</button>
                 <button is="emby-button" class="raised" type="button" data-action="sync">Jetzt synchronisieren</button>
@@ -35,6 +36,7 @@
     (() => {
         const page = document.querySelector('#PlexBridgePage');
         const view = name => page.querySelector('[data-view="' + name + '"]');
+        const save = view('form').querySelector('button[type=submit]');
         const status = message => { view('status').textContent = message; };
         let active = false;
         let timer = null;
@@ -62,6 +64,9 @@
             view('account').textContent = state.username
                 ? 'Verbunden mit ' + state.username + (state.needsLogin ? '. Erneute Anmeldung erforderlich.' : '')
                 : 'Verbinde dein Plex-Konto, um Bibliotheken zu importieren.';
+            view('selection').textContent = state.selection.length
+                ? 'Gespeicherte Auswahl: ' + state.selection.map(section => section.title).join(', ')
+                : 'Keine Plex-Bibliotheken zur Synchronisierung ausgewählt.';
             const lines = [];
             if (!state.proxyReady) lines.push('Der Wiedergabedienst konnte nicht starten.');
             if (state.taskState === 'Running') lines.push('Bibliotheken werden synchronisiert …');
@@ -105,10 +110,12 @@
         }
 
         async function refresh(loadSources) {
+            if (loadSources) save.disabled = true;
             const state = await api('Status');
             showStatus(state);
             if (loadSources && state.username && !state.needsLogin && state.taskState !== 'Running') {
                 await showSources(state);
+                save.disabled = false;
             }
             return state;
         }
@@ -176,7 +183,8 @@
         });
         view('form').addEventListener('submit', event => {
             event.preventDefault();
-            run(event.submitter, async () => {
+            if (save.disabled) return;
+            run(save, async () => {
                 const selected = Array.from(view('sources').querySelectorAll('input:checked'))
                     .map(input => ({ serverId: input.dataset.serverId, sectionId: input.dataset.sectionId }));
                 await api('Selection', 'PUT', selected);

@@ -17,6 +17,16 @@ async function main() {
         await page.getByText('Verbunden mit Plex-Testkonto', { exact: true }).waitFor();
         await page.getByText('Plex Test / Filme', { exact: true }).waitFor();
 
+        await page.route('**/PlexBridge/Sources', route => route.fulfill({
+            status: 502,
+            json: { message: 'Plex gerade nicht erreichbar.' }
+        }));
+        await page.reload();
+        await page.getByText('Plex gerade nicht erreichbar.', { exact: true }).waitFor();
+        await page.getByText('Gespeicherte Auswahl: Plex Test / Filme, Plex Test / Serien', { exact: true }).waitFor();
+        assert.ok(await page.getByRole('button', { name: 'Auswahl speichern und importieren' }).isDisabled());
+        await page.unroute('**/PlexBridge/Sources');
+
         await page.goto(baseUrl + '/web/#/details?id=' + movieId + '&serverId=' + serverId);
         await page.getByText('Beschreibung aus Plex', { exact: true }).first().waitFor();
         const stream = page.waitForResponse(response => {
