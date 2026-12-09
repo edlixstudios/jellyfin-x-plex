@@ -222,7 +222,7 @@ def exercise(jf, work, name):
     jf.restart(name)
     assert wait_for(jf.state, "Plugin did not load after the update")["username"] == "Plex-Testkonto"
     plugins = jf.request("Plugins")
-    assert any(plugin["Id"] == PLUGIN_GUID and plugin["Version"] == SECOND for plugin in plugins)
+    assert any(plugin["Id"].replace("-", "") == PLUGIN_GUID.replace("-", "") and plugin["Version"] == SECOND for plugin in plugins)
     assert jf.items("Movie")[0]["Id"] == movie_id
     assert jf.request(stream_url, expected=206, headers={"Range": "bytes=1-9"}, raw=True) == original[1:10]
 
