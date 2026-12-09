@@ -11,6 +11,9 @@ permissions:
 
 jobs:
   verify:
+    strategy:
+      matrix:
+        jellyfin: ['12.0', '12.4']
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -19,7 +22,9 @@ jobs:
           dotnet-version: 10.0.x
       - run: dotnet build Jellyfin.Plugin.PlexBridge --configuration Release
       - run: python3 -m unittest discover -s tests -p 'test_*.py'
-      - name: Test installation and playback in Jellyfin 12.4
+      - name: Test installation and playback in Jellyfin ${{ matrix.jellyfin }}
+        env:
+          JELLYFIN_TEST_VERSION: ${{ matrix.jellyfin }}
         run: |
           if ! command -v ffmpeg >/dev/null; then
             sudo apt-get update

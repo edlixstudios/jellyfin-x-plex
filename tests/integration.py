@@ -124,7 +124,9 @@ def exercise(jf, work, name):
     jf.request("Repositories", "POST", [{"Name": "Plex Bridge Test", "Url": FIXTURE_MANIFEST, "Enabled": True}], expected=204)
     install_path = ("Packages/Installed/Plex%20Bridge?assemblyGuid=" + PLUGIN_GUID
                     + "&repositoryUrl=" + urllib.parse.quote(FIXTURE_MANIFEST, safe=""))
-    assert any(item["name"] == "Plex Bridge" for item in jf.request("Packages"))
+    assert any(item["name"] == "Plex Bridge" for item in jf.request("Packages")), (
+        "Plex Bridge is missing from this Jellyfin server's plugin catalog"
+    )
     jf.request(install_path, "POST", expected=204)
     jf.restart(name)
     state = wait_for(jf.state, "Plugin did not load after catalog installation")
@@ -271,7 +273,7 @@ def main():
                 "--add-host", f"plex.tv:{address}", "--add-host", f"clients.plex.tv:{address}",
                 "--add-host", f"{hostname}:{address}", "-p", "127.0.0.1::8096",
                 "-e", "SSL_CERT_FILE=/fixture.crt", "-v", f"{work / 'tls.pem'}:/fixture.crt:ro",
-                "-v", f"{work / 'jellyfin'}:/config", "-v", f"{work / 'cache'}:/cache", "jellyfin/jellyfin:12.4", capture=True)
+                "-v", f"{work / 'jellyfin'}:/config", "-v", f"{work / 'cache'}:/cache", f"jellyfin/jellyfin:{os.getenv('JELLYFIN_TEST_VERSION', '12.4')}", capture=True)
             jf = Jellyfin(jellyfin_url(name))
             wait_for(lambda: jf.request("Startup/User"), "Jellyfin did not start")
             exercise(jf, work, name)

@@ -10,7 +10,7 @@ Plex Bridge bringt Filme und Serien von Plex Media Server in die normalen Biblio
    https://github.com/edlixstudios/jellyfin-x-plex/releases/latest/download/manifest.json
    ```
 
-2. Öffne in Jellyfin 12.4 **Dashboard → Plugins → Repositories**. Füge die URL als Repository hinzu.
+2. Öffne in Jellyfin ab Version 12.0 **Dashboard → Plugins → Repositories**. Füge die URL als Repository hinzu.
 3. Öffne den **Katalog**, installiere **Plex Bridge** und starte den Jellyfin-Server neu.
 4. Öffne **Dashboard → Plugins → Plex Bridge** und klicke **Plex verbinden**. Öffne die angezeigte Plex-Anmeldung in einem zweiten Tab und bestätige die Verknüpfung.
 5. Kehre zum Dashboard zurück, wähle deine Film- und Serienbibliotheken und klicke **Auswahl speichern und importieren**. Nach dem Scan erscheinen sie unter **Meine Medien**.
@@ -32,6 +32,6 @@ python3 -m unittest discover -s tests -p 'test_*.py'
 python3 tests/integration.py
 ```
 
-Der Integrationstest verwendet Docker, FFmpeg und OpenSSL. Er startet eine separate Jellyfin-12.4-Instanz mit einem TLS-Testserver, installiert das ZIP über den Katalog und spielt ein Update ein. Dafür sind keine persönlichen Plex-Zugangsdaten erforderlich. Mit installiertem Chrome und dem Node-Modul `playwright` prüft `PLEX_BRIDGE_BROWSER_TEST=1 python3 tests/integration.py` zusätzlich die Dashboard-Seite und Wiedergabe in Jellyfin Web.
+Der Integrationstest verwendet Docker, FFmpeg und OpenSSL. Er startet standardmäßig Jellyfin 12.4 (mit `JELLYFIN_TEST_VERSION=12.0` auch Jellyfin 12.0) und einen TLS-Testserver, installiert das ZIP über den Katalog und spielt ein Update ein. Dafür sind keine persönlichen Plex-Zugangsdaten erforderlich. Mit installiertem Chrome und dem Node-Modul `playwright` prüft `PLEX_BRIDGE_BROWSER_TEST=1 python3 tests/integration.py` zusätzlich die Dashboard-Seite und Wiedergabe in Jellyfin Web.
 
 Ein stabiler Versions-Tag im Format `v0.1.0.0` löst die Veröffentlichung durch GitHub Actions aus. Der Workflow übernimmt die bisherigen Versionen aus dem letzten stabilen Manifest. Jeder ZIP-Link zeigt auf ein konkretes Release, und die Katalog-URL bleibt bei einem Update gleich.

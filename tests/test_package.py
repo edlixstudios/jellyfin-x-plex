@@ -21,7 +21,7 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(plugin["guid"], PLUGIN_GUID)
             latest, previous = plugin["versions"]
             self.assertEqual(previous["version"], "0.1.0.0")
-            self.assertEqual(latest["targetAbi"], "12.4.0.0")
+            self.assertEqual(latest["targetAbi"], "12.0.0.0")
             self.assertEqual(latest["sourceUrl"], f"https://github.com/demo/plex-bridge/releases/download/v0.1.0.1/{second.name}")
             self.assertEqual(latest["checksum"], hashlib.md5(second.read_bytes(), usedforsecurity=False).hexdigest())
             with zipfile.ZipFile(second) as archive:
