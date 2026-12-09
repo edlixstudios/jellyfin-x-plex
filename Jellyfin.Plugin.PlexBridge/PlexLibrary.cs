@@ -183,6 +183,8 @@ internal sealed class PlexLibrary
                 await _plex.GetItems(server, section.SectionId, 4, cancellationToken));
         var root = _storage.GetLibraryPath(section);
         var desired = PlanSection(root, section, items, port);
+        // Jellyfin skips pruning when a library root is completely empty.
+        desired.Files.Add(Path.Combine(root, "plex-bridge.plex"), []);
         var keepFiles = new HashSet<string>(desired.Files.Keys, StringComparer.Ordinal);
         var changedMetadata = new List<string>();
 
