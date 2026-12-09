@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="utf-8">
+    <title>Plex Bridge</title>
+</head>
+<body>
+<div id="PlexBridgePage" data-role="page" class="page type-interior pluginConfigurationPage"
+     data-require="emby-button">
+    <div data-role="content">
+        <div class="content-primary">
+            <h2>Plex Bridge</h2>
+            <p data-view="account"></p>
+            <div data-view="login" hidden>
+                <button is="emby-button" class="raised button-submit" type="button" data-action="login">Plex verbinden</button>
+                <a data-view="link" hidden target="_blank" rel="noopener noreferrer">Bei Plex anmelden</a>
+            </div>
+            <div data-view="connected" hidden>
+                <form data-view="form">
+                    <fieldset>
+                        <legend>Plex-Bibliotheken</legend>
+                        <div data-view="sources"></div>
+                    </fieldset>
+                    <button is="emby-button" class="raised button-submit" type="submit">Auswahl speichern und importieren</button>
+                </form>
+                <button is="emby-button" class="raised" type="button" data-action="refresh">Bibliotheken neu laden</button>
+                <button is="emby-button" class="raised" type="button" data-action="sync">Jetzt synchronisieren</button>
+                <button is="emby-button" class="raised" type="button" data-action="disconnect">Plex trennen</button>
+            </div>
+            <p data-view="status" role="status" aria-live="polite"></p>
+            <p data-view="summary"></p>
+        </div>
+    </div>
+    <script>
+    (() => {
+        const page = document.querySelector('#PlexBridgePage');
+        const view = name => page.querySelector('[data-view="' + name + '"]');
+        const status = message => { view('status').textContent = message; };
+        let active = false;
+        let timer = null;
+        let pendingLogin = false;
+
+        async function api(path, method = 'GET', body) {
+            try {
+                const response = await ApiClient.ajax({
+                    url: ApiClient.getUrl('PlexBridge/' + path),
+                    type: method,
+                    contentType: body === undefined ? undefined : 'application/json',
+                    data: body === undefined ? undefined : JSON.stringify(body)
+                });
+                return response.status === 202 || response.status === 204 ? null : response.json();
+            } catch (error) {
+                let message;
+                try { message = (await error.json()).message; } catch { }
+                throw new Error(message || 'Die Anfrage an Jellyfin ist fehlgeschlagen.');
+            }
+        }
+
+        function showStatus(state) {
+            view('login').hidden = Boolean(state.username);
+            view('connected').hidden = !state.username;
+            view('account').textContent = state.username
+                ? 'Verbunden mit ' + state.username + (state.needsLogin ? '. Erneute Anmeldung erforderlich.' : '')
+                : 'Verbinde dein Plex-Konto, um Bibliotheken zu importieren.';
+            const lines = [];
+            if (!state.proxyReady) lines.push('Der Wiedergabedienst konnte nicht starten.');
+            if (state.taskState === 'Running') lines.push('Bibliotheken werden synchronisiert …');
+            if (state.taskFailed) lines.push('Die letzte Synchronisierung ist fehlgeschlagen.');
+            if (state.lastSync) {
+                lines.push('Letzter Import: ' + new Date(state.lastSync.finishedAt).toLocaleString()
+                    + ' · ' + state.lastSync.titles + ' Titel');
+                lines.push(...state.lastSync.errors);
+            }
+            view('summary').textContent = lines.join(' ');
+        }
+
+        async function showSources(state) {
+            const result = await api('Sources');
+            const sources = [...result.sections];
+            const key = item => item.serverId + '/' + item.sectionId;
+            const selected = new Set(state.selection.map(key));
+            for (const saved of state.selection) {
+                if (!sources.some(source => key(source) === key(saved))) sources.push(saved);
+            }
+
+            const list = view('sources');
+            list.replaceChildren();
+            if (!sources.length) list.textContent = 'Keine Film- oder Serienbibliotheken gefunden.';
+            for (const source of sources) {
+                const label = document.createElement('label');
+                const input = document.createElement('input');
+                input.type = 'checkbox';
+                input.dataset.serverId = source.serverId;
+                input.dataset.sectionId = source.sectionId;
+                input.checked = selected.has(key(source));
+                const text = document.createElement('span');
+                text.textContent = source.title;
+                label.append(input, ' ', text);
+                const row = document.createElement('div');
+                row.className = 'checkboxContainer';
+                row.append(label);
+                list.append(row);
+            }
+            status(result.unavailable.length ? 'Nicht erreichbar: ' + result.unavailable.join(', ') : '');
+        }
+
+        async function refresh(loadSources) {
+            const state = await api('Status');
+            showStatus(state);
+            if (loadSources && state.username && !state.needsLogin && state.taskState !== 'Running') {
+                await showSources(state);
+            }
+            return state;
+        }
+
+        function schedule() {
+            if (!active) return;
+            clearTimeout(timer);
+            timer = setTimeout(async () => {
+                try {
+                    if (pendingLogin) {
+                        const result = await api('Login/Check', 'POST');
+                        if (result.state !== 'pending') {
+                            pendingLogin = false;
+                            view('link').hidden = true;
+                            if (result.state === 'connected') {
+                                status('Plex-Konto verbunden.');
+                                await refresh(true);
+                            } else {
+                                status('Der Anmeldelink ist abgelaufen. Starte die Anmeldung erneut.');
+                            }
+                        }
+                    } else {
+                        await refresh(false);
+                    }
+                } catch (error) {
+                    status(error.message);
+                }
+                schedule();
+            }, pendingLogin ? 2000 : 4000);
+        }
+
+        function action(name, fn) {
+            page.querySelector('[data-action="' + name + '"]').addEventListener('click', event => {
+                run(event.currentTarget, fn);
+            });
+        }
+
+        async function run(button, fn) {
+            button.disabled = true;
+            try { await fn(); } catch (error) { status(error.message); }
+            finally { button.disabled = false; }
+        }
+
+        action('login', async () => {
+            const result = await api('Login', 'POST');
+            const link = view('link');
+            link.href = result.url;
+            link.hidden = false;
+            link.focus();
+            status('Öffne die Plex-Anmeldung und bestätige die Verbindung.');
+            pendingLogin = true;
+            schedule();
+        });
+        action('refresh', () => refresh(true));
+        action('sync', async () => {
+            await api('Sync', 'POST');
+            status('Synchronisierung gestartet.');
+        });
+        action('disconnect', async () => {
+            if (!window.confirm('Plex trennen und die importierten Bibliotheken aus Jellyfin entfernen?')) return;
+            await api('Connection', 'DELETE');
+            view('sources').replaceChildren();
+            await refresh(false);
+            status('Plex wurde getrennt.');
+        });
+        view('form').addEventListener('submit', event => {
+            event.preventDefault();
+            run(event.submitter, async () => {
+                const selected = Array.from(view('sources').querySelectorAll('input:checked'))
+                    .map(input => ({ serverId: input.dataset.serverId, sectionId: input.dataset.sectionId }));
+                await api('Selection', 'PUT', selected);
+                status('Auswahl gespeichert. Die Synchronisierung wurde gestartet.');
+            });
+        });
+        page.addEventListener('pageshow', () => {
+            active = true;
+            refresh(true).catch(error => status(error.message));
+            schedule();
+        });
+        page.addEventListener('pagehide', () => {
+            active = false;
+            clearTimeout(timer);
+        });
+    })();
+    </script>
+</div>
+</body>
+</html>

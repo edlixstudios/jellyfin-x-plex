@@ -1,0 +1,77 @@
+name: Jellyfin plugin
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*.*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build Jellyfin.Plugin.PlexBridge --configuration Release
+      - run: python3 -m unittest discover -s tests -p 'test_*.py'
+      - name: Test installation and playback in Jellyfin 12.4
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+          python3 tests/integration.py
+      - run: node --check <(sed -n '/<script>/,/<\/script>/p' Jellyfin.Plugin.PlexBridge/Configuration/config.html | sed '1d;$d')
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: plex-bridge-stable-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Build, package and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          [[ "$version" =~ ^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){3}$ ]]
+          mkdir -p artifacts
+          if gh release view "$tag" --json isDraft --jq '.isDraft' > artifacts/draft; then
+            if [[ "$(cat artifacts/draft)" == "false" ]]; then
+              echo "Release $tag is already published."
+              exit 0
+            fi
+          else
+            gh release create "$tag" --draft --verify-tag --title "Plex Bridge $version" --generate-notes
+          fi
+
+          previous=()
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' > artifacts/stable-tags
+          if [[ -s artifacts/stable-tags ]]; then
+            gh release download --pattern manifest.json --output artifacts/previous.json
+            previous=(--previous artifacts/previous.json)
+          fi
+
+          dotnet publish Jellyfin.Plugin.PlexBridge --configuration Release \
+            -p:Version="$version" --output artifacts/published
+          python3 scripts/package.py --repository "$GITHUB_REPOSITORY" --version "$version" \
+            --dll artifacts/published/Jellyfin.Plugin.PlexBridge.dll --output artifacts "${previous[@]}"
+          gh release upload "$tag" artifacts/manifest.json "artifacts/PlexBridge_$version.zip" --clobber
+          gh release edit "$tag" --draft=false --latest
+          echo "Manifest: https://github.com/$GITHUB_REPOSITORY/releases/latest/download/manifest.json" >> "$GITHUB_STEP_SUMMARY"
