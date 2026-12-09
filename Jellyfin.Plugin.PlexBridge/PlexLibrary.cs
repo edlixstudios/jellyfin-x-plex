@@ -199,10 +199,16 @@ internal sealed class PlexLibrary
 
         foreach (var (file, poster) in desired.Posters)
         {
-            keepFiles.Add(file);
+            var existing = new[] { file, Path.ChangeExtension(file, ".png"), Path.ChangeExtension(file, ".webp") }
+                .FirstOrDefault(File.Exists);
+            if (existing is not null)
+            {
+                keepFiles.Add(existing);
+            }
+
             var marker = file + ".plex";
             keepFiles.Add(marker);
-            if (File.Exists(file) && File.Exists(marker) && File.ReadAllText(marker) == poster)
+            if (existing is not null && File.Exists(marker) && File.ReadAllText(marker) == poster)
             {
                 continue;
             }
@@ -210,10 +216,17 @@ internal sealed class PlexLibrary
             try
             {
                 var image = await _plex.GetPoster(server, poster, cancellationToken);
-                if (image is not null)
+                if (image is { } artwork)
                 {
-                    BridgeStorage.WriteAtomic(file, image);
+                    var destination = Path.ChangeExtension(file, artwork.Extension);
+                    BridgeStorage.WriteAtomic(destination, artwork.Bytes);
                     BridgeStorage.WriteAtomic(marker, Encoding.UTF8.GetBytes(poster));
+                    if (existing is not null)
+                    {
+                        keepFiles.Remove(existing);
+                    }
+
+                    keepFiles.Add(destination);
                 }
             }
             catch (Exception exception) when (IsPlexFailure(exception))
@@ -396,7 +409,10 @@ internal sealed class PlexLibrary
     }
 
     private static bool IsGeneratedFile(string path) =>
-        Path.GetExtension(path) is ".strm" or ".nfo" or ".jpg" or ".plex";
+        Path.GetExtension(path) is ".strm" or ".nfo" or ".jpg" or ".plex"
+        || (Path.GetExtension(path) is ".png" or ".webp"
+            && (Path.GetFileNameWithoutExtension(path) == "poster"
+                || Path.GetFileNameWithoutExtension(path).EndsWith("-thumb", StringComparison.Ordinal)));
 
     private static string DisplayName(string value) =>
         string.Concat(value.Replace(" / ", " · ", StringComparison.Ordinal)

@@ -262,7 +262,7 @@ def main():
                 "-f", "lavfi", "-i", "sine=frequency=440", "-t", "8", "-c:v", "libx264", "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-movflags", "+faststart", str(work / "video.mp4"))
             run("ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(work / "video.mp4"), "-frames:v", "1",
-                str(work / "poster.jpg"))
+                str(work / "poster.png"))
             run("docker", "network", "create", "--subnet", subnet + ".0/24", network, capture=True)
             run("docker", "run", "-d", "--name", fixture, "--network", network, "--ip", address,
                 "-v", f"{work}:/fixture:ro", "python:3.13-alpine", "python", "/fixture/plex_fixture.py", hostname, address, capture=True)

@@ -95,7 +95,7 @@ internal sealed partial class PlexClient(IHttpClientFactory clients, BridgeStora
         }
     }
 
-    internal async Task<byte[]?> GetPoster(ServerConnection server, string? path, CancellationToken cancellationToken)
+    internal async Task<(byte[] Bytes, string Extension)?> GetPoster(ServerConnection server, string? path, CancellationToken cancellationToken)
     {
         if (path is null || !PosterPath().IsMatch(path))
         {
@@ -110,7 +110,14 @@ internal sealed partial class PlexClient(IHttpClientFactory clients, BridgeStora
         try
         {
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
-            if (!response.IsSuccessStatusCode || response.Content.Headers.ContentType?.MediaType != "image/jpeg"
+            var extension = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant() switch
+            {
+                "image/jpeg" => ".jpg",
+                "image/png" => ".png",
+                "image/webp" => ".webp",
+                _ => null
+            };
+            if (!response.IsSuccessStatusCode || extension is null
                 || response.Content.Headers.ContentLength > 8 * 1024 * 1024)
             {
                 return null;
@@ -129,7 +136,7 @@ internal sealed partial class PlexClient(IHttpClientFactory clients, BridgeStora
                 selection.Write(buffer, 0, read);
             }
 
-            return selection.Length == 0 ? null : selection.ToArray();
+            return selection.Length == 0 ? null : (selection.ToArray(), extension);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

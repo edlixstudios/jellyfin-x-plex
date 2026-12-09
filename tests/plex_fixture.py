@@ -77,7 +77,7 @@ class Fixture(BaseHTTPRequestHandler):
         elif re.fullmatch(r"/library/sections/[12]/all", path):
             self.metadata(parse_qs(url.query))
         elif re.fullmatch(r"/library/metadata/[123][0-9][0-9]/thumb/1", path):
-            self.respond(200, (ROOT / "poster.jpg").read_bytes(), "image/jpeg")
+            self.respond(200, (ROOT / "poster.png").read_bytes(), "image/png")
         elif path in ("/library/parts/101/1/file.mp4", "/library/parts/301/1/file.mp4"):
             self.video()
         else:
