@@ -155,7 +155,12 @@ def exercise(jf, work, name):
     episode = wait_for(lambda: scanned("Erste Episode", "Episode"), "Episode metadata was not scanned")
     assert movie["Name"] == "Plex Testfilm" and movie.get("Overview") == "Beschreibung aus Plex", {key: movie.get(key) for key in ("Name", "Overview", "Path")}
     assert series["Name"] == "Plex Testserie" and episode["Name"] == "Erste Episode", (series["Name"], episode["Name"])
-    assert jf.request(f"Items/{movie['Id']}/Images/Primary", raw=True)
+    cover = f"Items/{movie['Id']}/Images/Primary"
+    assert jf.request(cover, raw=True)
+    tag = movie["ImageTags"]["Primary"]
+    assert jf.request(f"{cover}?tag={tag}", token="", raw=True)
+    jf.request(cover, token="", expected=404)
+    jf.request(f"{cover}?tag=invalid", token="", expected=404)
     playback = jf.request(f"Items/{movie['Id']}/PlaybackInfo")
     (source,) = playback["MediaSources"]
     assert "mp4" in source["Container"].split(",") and source["Path"] == "", source
@@ -174,6 +179,7 @@ def exercise(jf, work, name):
     policy["EnabledFolders"] = []
     jf.request(f"Users/{user['Id']}/Policy", "POST", policy, expected=204)
     restricted = jf.login("plex-restricted", "test-restricted")
+    jf.request(f"{cover}?tag={tag}", token=restricted, expected=404)
     jf.request(stream_url, token=restricted, expected=404)
     jf.request(f"Items/{movie_id}/PlaybackInfo", token=restricted, expected=404)
     jf.request("PlexBridge/Status", token=restricted, expected=403)

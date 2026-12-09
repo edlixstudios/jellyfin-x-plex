@@ -1,7 +1,9 @@
+using MediaBrowser.Controller.Drawing;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.MediaInfo;
 using MediaBrowser.Model.Querying;
 using Microsoft.AspNetCore.Mvc;
@@ -15,7 +17,8 @@ internal sealed class PlaybackFilter(
     PlexSession session,
     ILibraryManager library,
     IUserManager users,
-    ITranscodeManager transcoding) : IAsyncActionFilter
+    ITranscodeManager transcoding,
+    IImageProcessor images) : IAsyncActionFilter
 {
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
@@ -27,6 +30,23 @@ internal sealed class PlaybackFilter(
         var importedItem = GetImported(routeItem);
         var importedSource = GetImported(sourceId);
         var importedJob = GetImported(ParseId(jobSource?.Id));
+        var position = context.ActionArguments.TryGetValue("imageIndex", out var index) && index is int imageIndex ? imageIndex : 0;
+        // Jellyfin clients load covers with a cache tag rather than an authorization header.
+        if (importedItem is not null
+            && context.HttpContext.User.Identity?.IsAuthenticated != true
+            && context.ActionDescriptor.RouteValues.TryGetValue("controller", out var controller) && controller == "Image"
+            && context.ActionDescriptor.RouteValues.TryGetValue("action", out var imageAction)
+            && imageAction is "GetItemImage" or "GetItemImageByIndex" or "GetItemImage2"
+            && context.ActionArguments.TryGetValue("imageType", out var type) && type is ImageType imageType
+            && context.ActionArguments.TryGetValue("tag", out var tag) && tag is string imageTag
+            && position >= 0
+            && importedItem.GetImageInfo(imageType, position) is { IsLocalFile: true } image
+            && string.Equals(images.GetImageCacheTag(importedItem, image), imageTag, StringComparison.Ordinal))
+        {
+            await next();
+            return;
+        }
+
         if (importedItem is not null || importedSource is not null || importedJob is not null || proxy.IsPlaybackPath(jobSource?.Path))
         {
             var principal = context.HttpContext.User;
