@@ -165,23 +165,23 @@ def exercise(jf, work, name, fixture):
     playback_url = movie_url + "/PlaybackInfo"
     slow_probe = work / "slow-probe"
 
+    def probe_paths():
+        return re.findall(r"^Slow Plex media request: (.+)$", run("docker", "logs", fixture, capture=True).stdout, re.M)
+
     def probe_requests():
-        return run("docker", "logs", fixture, capture=True).stdout.count("Slow Plex media request")
+        return len(probe_paths())
 
     slow_probe.touch()
     try:
-        started = time.monotonic()
-        assert jf.request(movie_url)["Id"] == movie["Id"]
-        details = time.monotonic() - started
-        probed = wait_for(probe_requests, "Movie details did not start a Plex probe")
-        # Allow the delayed Plex response to arrive while the user is on the detail page.
-        time.sleep(1.1)
+        before = probe_requests()
         started = time.monotonic()
         playback = jf.request(playback_url)
         first = time.monotonic() - started
-        assert probe_requests() == probed, "First PlaybackInfo must reuse the probe from the detail page"
+        probed = probe_requests()
+        assert probed == before + 1, "The first PlaybackInfo must probe the film on demand"
+        started = time.monotonic()
         repeated = jf.request(playback_url, "POST", {})
-        print(f"With slow Plex media: details {details:.2f}s, first PlaybackInfo {first:.2f}s", flush=True)
+        print(f"With slow Plex media: first PlaybackInfo {first:.2f}s, repeat {time.monotonic() - started:.2f}s", flush=True)
         assert probe_requests() == probed, "Repeated PlaybackInfo contacted Plex again to probe the same file"
         assert repeated["MediaSources"][0]["MediaStreams"] == playback["MediaSources"][0]["MediaStreams"]
     finally:
@@ -253,9 +253,9 @@ def exercise(jf, work, name, fixture):
     slow_probe.touch()
     try:
         unavailable_part.touch()
-        jf.request(movie_url)
-        failed = wait_for(lambda: (count := probe_requests()) > probed and count,
-                          "Movie details must trigger a new probe for a changed Plex part")
+        jf.request(playback_url)
+        failed = probe_requests()
+        assert failed > probed, "PlaybackInfo must probe a changed Plex part"
         unavailable_part.unlink()
         jf.request(playback_url)
         recovered = probe_requests()
@@ -275,13 +275,25 @@ def exercise(jf, work, name, fixture):
     plugins = jf.request("Plugins")
     assert any(plugin["Id"].replace("-", "") == PLUGIN_GUID.replace("-", "") and plugin["Version"] == SECOND for plugin in plugins)
     assert jf.items("Movie")[0]["Id"] == movie_id
+    (work / "overview-movies").touch()
+    assert jf.sync()["titles"] == 5
+    wait_for(lambda: len(jf.items("Movie")) == 4, "Movies for the overview were not scanned")
+    overview = "Items?Recursive=true&IncludeItemTypes=Movie&SortBy=SortName&Limit=10"
     before = probe_requests()
     slow_probe.touch()
     try:
+        assert not jf.request(overview, token=restricted)["Items"]
+        cards = jf.request(overview)["Items"]
+        assert len(cards) == 4 and cards[0]["Id"] == movie_id
         jf.request(movie_url)
-        active = wait_for(lambda: (count := probe_requests()) > before and count, "Expected a new probe after restart")
-        jf.request(playback_url)
-        assert probe_requests() == active, "PlaybackInfo must share a probe still running after opening movie details"
+        # Give any background probe time to claim the fixture's single read slot.
+        time.sleep(0.5)
+        started = time.monotonic()
+        cold = jf.request(f"Items/{cards[3]['Id']}/PlaybackInfo")
+        assert cold["MediaSources"][0]["MediaStreams"]
+        paths = probe_paths()[before:]
+        print(f"PlaybackInfo after browsing with constrained Plex: {time.monotonic() - started:.2f}s, reads {paths}", flush=True)
+        assert paths == ["/library/parts/104/1/file.mp4"], "Browsing triggered Plex media reads alongside playback"
     finally:
         slow_probe.unlink()
     assert jf.request(stream_url, expected=206, headers={"Range": "bytes=1-9"}, raw=True) == original[1:10]

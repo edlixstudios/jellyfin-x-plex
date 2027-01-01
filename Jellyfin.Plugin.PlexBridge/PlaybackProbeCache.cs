@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Model.Dlna;
 using MediaBrowser.Model.Drawing;
@@ -10,78 +9,15 @@ using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.MediaInfo;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.PlexBridge;
 
 internal sealed class PlaybackProbeCache(
     [FromKeyedServices(typeof(PlaybackProbeCache))] IMediaEncoder inner,
-    IServiceProvider services,
-    IHostApplicationLifetime lifetime,
-    ILogger<PlaybackProbeCache> logger) : IMediaEncoder, IDisposable
+    IServiceProvider services) : IMediaEncoder, IDisposable
 {
     private static readonly JsonSerializerOptions ProbeJson = new() { NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals };
     private readonly MemoryCache _cache = new(new MemoryCacheOptions { SizeLimit = 16 * 1024 * 1024 });
-    private readonly object _prepareLock = new();
-    private Preparation? _preparation;
-
-    internal void Prepare(Movie movie)
-    {
-        if (movie is not { IsShortcut: true, ShortcutPath: { } path, VideoType: VideoType.VideoFile }
-            || lifetime.ApplicationStopping.IsCancellationRequested)
-        {
-            return;
-        }
-
-        var proxy = services.GetRequiredService<PlaybackProxy>();
-        if (proxy.GetPlaybackEntry(path) is not { } entry)
-        {
-            return;
-        }
-
-        var key = new ProbeKey(path, true, movie.VideoType, movie.IsoType);
-        lock (_prepareLock)
-        {
-            if (_preparation is { Work.IsCompleted: false } || FindCached(key, entry) is not null)
-            {
-                return;
-            }
-
-            // Keep at most one speculative probe active across all movie detail pages.
-            _preparation = new Preparation(key, entry, Task.Run(() => PrepareCore(key, entry, proxy)));
-        }
-    }
-
-    private async Task PrepareCore(ProbeKey key, StreamEntry entry, PlaybackProxy proxy)
-    {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.ApplicationStopping);
-        deadline.CancelAfter(TimeSpan.FromSeconds(30));
-        try
-        {
-            var request = new MediaInfoRequest
-            {
-                MediaType = DlnaProfileType.Video,
-                ExtractChapters = key.ExtractChapters,
-                MediaSource = new MediaSourceInfo
-                {
-                    Path = key.Path,
-                    Protocol = MediaProtocol.Http,
-                    VideoType = key.VideoType,
-                    IsoType = key.IsoType
-                }
-            };
-            await Probe(request, key, entry, proxy, deadline.Token);
-        }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
-        {
-        }
-        catch (Exception exception)
-        {
-            logger.LogDebug("Die Medienprüfung vor dem Filmstart konnte nicht abgeschlossen werden ({ErrorType}).",
-                exception.GetType().Name);
-        }
-    }
 
     public async Task<MediaInfo> GetMediaInfo(MediaInfoRequest request, CancellationToken cancellationToken)
     {
@@ -100,40 +36,18 @@ internal sealed class PlaybackProbeCache(
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        var key = new ProbeKey(path, request.ExtractChapters, source.VideoType, source.IsoType);
-        Task? preparation;
-        lock (_prepareLock)
+        var key = (entry, path, request.ExtractChapters, source.VideoType, source.IsoType);
+        if (_cache.TryGetValue<byte[]>(key, out var cached) && cached is not null)
         {
-            preparation = _preparation is { } pending && pending.Key == key && pending.Entry == entry
-                ? pending.Work : null;
+            return JsonSerializer.Deserialize<MediaInfo>(cached, ProbeJson)!;
         }
 
-        if (preparation is not null)
-        {
-            await preparation.WaitAsync(cancellationToken);
-            entry = proxy.GetPlaybackEntry(path);
-        }
-
-        if (entry is not null && FindCached(key, entry) is { } cached)
-        {
-            return JsonSerializer.Deserialize<MediaInfo>(cached.Metadata, ProbeJson)!;
-        }
-
-        return await Probe(request, key, entry, proxy, cancellationToken);
-    }
-
-    private ProbeResult? FindCached(ProbeKey key, StreamEntry entry) =>
-        _cache.TryGetValue<ProbeResult>(key, out var saved) && saved?.Entry == entry ? saved : null;
-
-    private async Task<MediaInfo> Probe(MediaInfoRequest request, ProbeKey key, StreamEntry? entry,
-        PlaybackProxy proxy, CancellationToken cancellationToken)
-    {
         var info = await inner.GetMediaInfo(request, cancellationToken);
-        if (entry is not null && info.VideoStream is { Codec.Length: > 0 } && proxy.GetPlaybackEntry(key.Path) == entry)
+        if (info.VideoStream is { Codec.Length: > 0 } && proxy.GetPlaybackEntry(path) == entry)
         {
             // Jellyfin mutates probe results during its metadata refresh.
             var metadata = JsonSerializer.SerializeToUtf8Bytes(info, ProbeJson);
-            _cache.Set(key, new ProbeResult(entry, metadata), new MemoryCacheEntryOptions
+            _cache.Set(key, metadata, new MemoryCacheEntryOptions
             {
                 Size = metadata.Length,
                 AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(6)
@@ -142,10 +56,6 @@ internal sealed class PlaybackProbeCache(
 
         return info;
     }
-
-    private readonly record struct ProbeKey(string Path, bool ExtractChapters, VideoType? VideoType, IsoType? IsoType);
-    private sealed record Preparation(ProbeKey Key, StreamEntry Entry, Task Work);
-    private sealed record ProbeResult(StreamEntry Entry, byte[] Metadata);
 
     public void Dispose() => _cache.Dispose();
 

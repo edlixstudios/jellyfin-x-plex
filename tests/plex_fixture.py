@@ -3,6 +3,7 @@ import json
 import re
 import ssl
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -14,6 +15,7 @@ ACCOUNT_TOKEN = "fixture-account-secret"
 MEDIA_TOKEN = "fixture-media-secret"
 HOST = sys.argv[1]
 ADDRESS = sys.argv[2]
+VIDEO_SLOT = threading.Lock()
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -79,7 +81,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.metadata(parse_qs(url.query))
         elif re.fullmatch(r"/library/metadata/[123][0-9][0-9]/thumb/1", path):
             self.respond(200, (ROOT / "poster.png").read_bytes(), "image/png")
-        elif path in ("/library/parts/101/1/file.mp4", "/library/parts/101/2/file.mp4", "/library/parts/301/1/file.mp4"):
+        elif re.fullmatch(r"/library/parts/(?:10[1-4]|301)/[12]/file\.mp4", path):
             self.video()
         else:
             self.respond(404)
@@ -104,16 +106,25 @@ class Fixture(BaseHTTPRequestHandler):
             "4": [{"ratingKey": "301", "title": "Erste Episode", "parentRatingKey": "202",
                    "grandparentRatingKey": "201", "parentIndex": 1, "index": 1, **media(301)}],
         }[media_type]
+        if media_type == "1" and metadata and (ROOT / "overview-movies").exists():
+            metadata.extend({"ratingKey": str(key), "title": f"Weiterer Testfilm {key}", **media(key)}
+                            for key in range(102, 105))
         self.json({"MediaContainer": {"size": len(metadata), "totalSize": len(metadata), "offset": 0, "Metadata": metadata}})
 
     def video(self):
         if (ROOT / "slow-probe").exists():
-            if (ROOT / "unavailable-part").exists():
-                self.respond(503)
-                print("Slow Plex media request", flush=True)
-                return
-            print("Slow Plex media request", flush=True)
-            time.sleep(1)
+            # Model Plex with limited throughput shared across concurrent reads.
+            with VIDEO_SLOT:
+                print(f"Slow Plex media request: {urlsplit(self.path).path}", flush=True)
+                if (ROOT / "unavailable-part").exists():
+                    self.respond(503)
+                    return
+                time.sleep(1)
+                self.send_video()
+        else:
+            self.send_video()
+
+    def send_video(self):
         original = (ROOT / "video.mp4").read_bytes()
         range_header = self.headers.get("Range")
         if not range_header:
