@@ -18,6 +18,11 @@ ADDRESS = sys.argv[2]
 VIDEO_SLOT = threading.Lock()
 
 
+def media(key):
+    revision = 2 if key in (101, 301) and (ROOT / "replaced").exists() else 1
+    return {"Media": [{"Part": [{"key": f"/library/parts/{key}/{revision}/file.mp4"}]}]}
+
+
 class Fixture(BaseHTTPRequestHandler):
     def respond(self, status, data=b"", media_type="application/json", headers=None):
         self.send_response(status)
@@ -79,8 +84,16 @@ class Fixture(BaseHTTPRequestHandler):
             ]}})
         elif re.fullmatch(r"/library/sections/[12]/all", path):
             self.metadata(parse_qs(url.query))
+        elif path in ("/library/metadata/101", "/library/metadata/301"):
+            key = int(path.rsplit("/", 1)[-1])
+            section = 1 if key == 101 and not (ROOT / "moved-section").exists() else 2
+            print(f"Plex item metadata lookup: {key}", flush=True)
+            self.json({"MediaContainer": {"size": 1, "librarySectionID": section,
+                                           "Metadata": [{"ratingKey": str(key), **media(key)}]}})
         elif re.fullmatch(r"/library/metadata/[123][0-9][0-9]/thumb/1", path):
             self.respond(200, (ROOT / "poster.png").read_bytes(), "image/png")
+        elif path in ("/library/parts/101/1/file.mp4", "/library/parts/301/1/file.mp4") and (ROOT / "replaced").exists():
+            self.respond(404)
         elif re.fullmatch(r"/library/parts/(?:10[1-4]|301)/[12]/file\.mp4", path):
             self.video()
         else:
@@ -91,10 +104,6 @@ class Fixture(BaseHTTPRequestHandler):
         if (ROOT / "unavailable").exists() and media_type == "1":
             self.respond(503)
             return
-        def media(key):
-            revision = 2 if key == 101 and (ROOT / "replaced").exists() else 1
-            return {"Media": [{"Part": [{"key": f"/library/parts/{key}/{revision}/file.mp4"}]}]}
-
         movie_title = "Umbenannter Testfilm" if (ROOT / "renamed").exists() else "Plex Testfilm"
         metadata = {
             "1": [] if (ROOT / "removed").exists() else [

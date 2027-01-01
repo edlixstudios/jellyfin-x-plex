@@ -64,9 +64,22 @@ internal sealed class PlaybackProxy(
     private async Task Stream(HttpContext context, string id)
     {
         if (!string.Equals(context.Request.Host.Host, "127.0.0.1", StringComparison.Ordinal)
-            || context.Request.Host.Port != Port || session.Username is null
-            || !library.TryGetStream(id, out var entry) || entry is null)
+            || context.Request.Host.Port != Port)
         {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        if (session.Username is null)
+        {
+            logger.LogWarning("Plex-Wiedergabe abgebrochen, weil kein Plex-Konto verbunden ist.");
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        if (!library.TryGetStream(id, out var entry) || entry is null)
+        {
+            logger.LogWarning("Plex-Wiedergabe abgebrochen, weil der Eintrag im importierten Katalog fehlt.");
             context.Response.StatusCode = StatusCodes.Status404NotFound;
             return;
         }
@@ -76,38 +89,57 @@ internal sealed class PlaybackProxy(
         try
         {
             var server = await session.GetConnection(entry.ServerId, headersDeadline.Token);
-            if (server is null || session.Username is null || !library.TryGetStream(id, out _))
+            if (server is null)
+            {
+                logger.LogWarning("Plex-Wiedergabe für Stream {StreamId} abgebrochen, weil keine gültige Serverfreigabe gefunden wurde.", entry.Id);
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
+            if (session.Username is null || !library.TryGetStream(id, out var current) || current?.ServerId != entry.ServerId)
             {
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
             }
 
             var isHead = HttpMethods.IsHead(context.Request.Method);
-            using var request = plex.CreatePartRequest(server, entry.PartPath, isHead ? HttpMethod.Head : HttpMethod.Get);
+            RangeHeaderValue? range = null;
             if (context.Request.Headers.TryGetValue("Range", out var value))
             {
-                if (!RangeHeaderValue.TryParse(value, out var range) || range.Unit != "bytes" || range.Ranges.Count != 1)
+                if (!RangeHeaderValue.TryParse(value, out range) || range.Unit != "bytes" || range.Ranges.Count != 1)
                 {
                     context.Response.StatusCode = StatusCodes.Status416RangeNotSatisfiable;
                     return;
                 }
-
-                request.Headers.Range = range;
             }
 
             using var client = clients.CreateClient(PlexClient.ClientName);
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, headersDeadline.Token);
+            var method = isHead ? HttpMethod.Head : HttpMethod.Get;
+            using var initial = await SendPart(client, server, current.PartPath, method, range, headersDeadline.Token);
+            using var retry = initial.StatusCode == HttpStatusCode.NotFound
+                && await library.RefreshStreamPart(current, server, headersDeadline.Token) is { } updated
+                ? await SendPart(client, server, updated.PartPath, method, range, headersDeadline.Token)
+                : null;
+            var response = retry ?? initial;
             if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             {
                 session.InvalidateConnection(entry.ServerId);
+                logger.LogWarning("Plex hat den Dateizugriff für Stream {StreamId} abgelehnt (HTTP {StatusCode}).",
+                    entry.Id, (int)response.StatusCode);
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                logger.LogWarning("Plex findet die importierte Datei für Stream {StreamId} nicht (HTTP 404).", entry.Id);
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
             }
 
             if (response.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.PartialContent or HttpStatusCode.RequestedRangeNotSatisfiable))
             {
-                context.Response.StatusCode = response.StatusCode == HttpStatusCode.NotFound
-                    ? StatusCodes.Status404NotFound : StatusCodes.Status502BadGateway;
+                context.Response.StatusCode = StatusCodes.Status502BadGateway;
                 return;
             }
 
@@ -150,5 +182,13 @@ internal sealed class PlaybackProxy(
                 context.Response.StatusCode = StatusCodes.Status502BadGateway;
             }
         }
+    }
+
+    private async Task<HttpResponseMessage> SendPart(HttpClient client, ServerConnection server, string path,
+        HttpMethod method, RangeHeaderValue? range, CancellationToken cancellationToken)
+    {
+        using var request = plex.CreatePartRequest(server, path, method);
+        request.Headers.Range = range;
+        return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
     }
 }

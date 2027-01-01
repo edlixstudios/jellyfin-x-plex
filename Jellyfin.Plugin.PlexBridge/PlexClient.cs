@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -64,6 +65,19 @@ internal sealed partial class PlexClient(IHttpClientFactory clients, BridgeStora
         (await GetContainer(server, "/library/sections", cancellationToken)).Directory
             .Where(section => section.Type is "movie" or "show" && IsId(section.Key))
             .ToArray();
+
+    internal async Task<string?> GetCurrentPart(ServerConnection server, string sectionId, string ratingKey,
+        CancellationToken cancellationToken)
+    {
+        var metadata = await GetContainer(server, $"/library/metadata/{ratingKey}", cancellationToken);
+        return metadata.Metadata is [var item] && item.RatingKey == ratingKey
+            && (item.LibrarySectionId ?? metadata.LibrarySectionId)?.ToString(CultureInfo.InvariantCulture) == sectionId
+            ? SelectPart(item) : null;
+    }
+
+    // shortcut: one complete Plex version per item, extend when multipart playback is supported.
+    internal static string? SelectPart(PlexItem item) =>
+        item.Media?.FirstOrDefault(media => media.Part is [{ Key: { } path }] && IsPartPath(path))?.Part?[0].Key;
 
     internal async Task<PlexItem[]> GetItems(ServerConnection server, string section, int type, CancellationToken cancellationToken)
     {
@@ -260,6 +274,7 @@ internal sealed record PlexContainer
     public int? Size { get; init; }
     public int? TotalSize { get; init; }
     public int? Offset { get; init; }
+    public int? LibrarySectionId { get; init; }
     public string? MachineIdentifier { get; init; }
     public PlexSection[] Directory { get; init; } = [];
     public PlexItem[] Metadata { get; init; } = [];
@@ -277,7 +292,10 @@ internal sealed record PlexItem(
     string? GrandparentRatingKey,
     int? ParentIndex,
     int? Index,
-    PlexMedia[]? Media);
+    PlexMedia[]? Media)
+{
+    public int? LibrarySectionId { get; init; }
+}
 
 internal sealed record PlexMedia(PlexPart[]? Part);
 internal sealed record PlexPart(string? Key);

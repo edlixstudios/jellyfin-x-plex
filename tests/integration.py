@@ -247,8 +247,37 @@ def exercise(jf, work, name, fixture):
                        "Renamed movie was not scanned")
     assert renamed["Name"] == "Umbenannter Testfilm" and renamed["Id"] == movie_id
 
+    # Simulate updating from catalogs that predate the saved Plex item ID.
+    legacy_catalogs = {}
+    for catalog in (work / "jellyfin" / "plugins" / "configurations" / "plex-bridge" / "catalog").glob("*.json"):
+        entries = json.loads(catalog.read_text())
+        for entry in entries:
+            if match := re.fullmatch(r"/library/parts/(101|301)/1/file\.mp4", entry["PartPath"]):
+                legacy_catalogs[match[1]] = catalog
+                entry.pop("RatingKey", None)
+        if catalog in legacy_catalogs.values():
+            catalog.write_text(json.dumps(entries))
+    assert set(legacy_catalogs) == {"101", "301"}
+    jf.restart(name)
+    before_repair = wait_for(jf.state, "Plugin did not restore the legacy catalog")
+    assert before_repair["proxyReady"]
+
     (work / "replaced").touch()
-    assert not jf.sync()["errors"]
+    moved_section = work / "moved-section"
+    moved_section.touch()
+    try:
+        jf.request(stream_url, expected=404, headers={"Range": "bytes=1-9"}, raw=True)
+        assert any(entry["PartPath"] == "/library/parts/101/1/file.mp4"
+                   for entry in json.loads(legacy_catalogs["101"].read_text()))
+    finally:
+        moved_section.unlink()
+    assert jf.request(stream_url, expected=206, headers={"Range": "bytes=1-9"}, raw=True) == original[1:10]
+    episode_url = f"Videos/{episode['Id']}/stream.mp4?static=true&mediaSourceId={episode['Id']}"
+    assert jf.request(episode_url, expected=206, headers={"Range": "bytes=1-9"}, raw=True) == original[1:10]
+    for key, catalog in legacy_catalogs.items():
+        assert any(entry.get("RatingKey") == key and entry["PartPath"] == f"/library/parts/{key}/2/file.mp4"
+                   for entry in json.loads(catalog.read_text()))
+    assert jf.state()["lastSync"] == before_repair["lastSync"]
     unavailable_part = work / "unavailable-part"
     slow_probe.touch()
     try:
@@ -275,6 +304,9 @@ def exercise(jf, work, name, fixture):
     plugins = jf.request("Plugins")
     assert any(plugin["Id"].replace("-", "") == PLUGIN_GUID.replace("-", "") and plugin["Version"] == SECOND for plugin in plugins)
     assert jf.items("Movie")[0]["Id"] == movie_id
+    lookups = run("docker", "logs", fixture, capture=True).stdout.count("Plex item metadata lookup: 101")
+    assert jf.request(stream_url, expected=206, headers={"Range": "bytes=1-9"}, raw=True) == original[1:10]
+    assert run("docker", "logs", fixture, capture=True).stdout.count("Plex item metadata lookup: 101") == lookups
     (work / "overview-movies").touch()
     assert jf.sync()["titles"] == 5
     wait_for(lambda: len(jf.items("Movie")) == 4, "Movies for the overview were not scanned")

@@ -128,4 +128,4 @@ internal sealed class BridgeStorage
 
 internal sealed record AccountSecret(string Username, string Token);
 internal sealed record SectionChoice(string ServerId, string SectionId, string Title, string Type);
-internal sealed record CatalogEntry(string Id, string PartPath);
+internal sealed record CatalogEntry(string Id, string PartPath, string? RatingKey = null);

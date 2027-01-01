@@ -1,4 +1,4 @@
-using System.Collections.Frozen;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -23,7 +23,7 @@ internal sealed class PlexLibrary
     private readonly IProviderManager _providers;
     private readonly IDirectoryService _directories;
     private readonly ILogger<PlexLibrary> _logger;
-    private FrozenDictionary<string, StreamEntry> _streams;
+    private ConcurrentDictionary<string, StreamEntry> _streams;
 
     public PlexLibrary(BridgeStorage storage, PlexSession session, PlexClient plex, ILibraryManager library,
         ITaskManager tasks, IProviderManager providers, IDirectoryService directories, ILogger<PlexLibrary> logger)
@@ -43,6 +43,87 @@ internal sealed class PlexLibrary
 
     internal bool TryGetStream(string id, out StreamEntry? entry) =>
         Volatile.Read(ref _streams).TryGetValue(id, out entry);
+
+    internal async Task<StreamEntry?> RefreshStreamPart(StreamEntry stale, ServerConnection server, CancellationToken cancellationToken)
+    {
+        await _session.Gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (!TryGetStream(stale.Id, out var current) || current is null || !SameSection(current.Section, stale.Section)
+                || !_storage.ReadSelection().Any(section => SameSection(section, current.Section))
+                || await _session.GetConnection(current.ServerId, cancellationToken) != server)
+            {
+                return null;
+            }
+
+            if (current.PartPath != stale.PartPath)
+            {
+                return current;
+            }
+
+            var ratingKey = current.RatingKey ?? FindLegacyRatingKey(current, cancellationToken);
+            if (ratingKey is null || !MatchesRatingKey(current, ratingKey))
+            {
+                return null;
+            }
+
+            var part = await _plex.GetCurrentPart(server, current.Section.SectionId, ratingKey, cancellationToken);
+            if (part is null || part == current.PartPath)
+            {
+                return null;
+            }
+
+            var catalog = _storage.ReadCatalog(current.Section);
+            var index = Array.FindIndex(catalog, item => item.Id == current.Id && item.PartPath == current.PartPath);
+            if (index < 0)
+            {
+                return null;
+            }
+
+            catalog[index] = new CatalogEntry(current.Id, part, ratingKey);
+            _storage.WriteCatalog(current.Section, catalog);
+            var updated = current with { PartPath = part, RatingKey = ratingKey };
+            Volatile.Read(ref _streams)[current.Id] = updated;
+            return updated;
+        }
+        catch (Exception exception) when (IsPlexFailure(exception) || exception is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogDebug("Der Plex-Dateiverweis konnte nicht aktualisiert werden ({ErrorType}).", exception.GetType().Name);
+            return null;
+        }
+        finally
+        {
+            _session.Gate.Release();
+        }
+    }
+
+    private string? FindLegacyRatingKey(StreamEntry entry, CancellationToken cancellationToken)
+    {
+        var root = _storage.GetLibraryPath(entry.Section);
+        if (!Directory.Exists(root))
+        {
+            return null;
+        }
+
+        var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
+        foreach (var file in Directory.EnumerateFiles(root, "*.strm", options))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // Legacy movie names contain the key, and episode names append it after " - ".
+            var name = Path.GetFileNameWithoutExtension(file);
+            var separator = name.LastIndexOf(" - ", StringComparison.Ordinal);
+            var ratingKey = separator < 0 ? name : name[(separator + 3)..];
+            if (MatchesRatingKey(entry, ratingKey))
+            {
+                return ratingKey;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool MatchesRatingKey(StreamEntry entry, string ratingKey) =>
+        PlexClient.IsId(ratingKey) && BridgeStorage.StableId(entry.ServerId, entry.Section.SectionId, ratingKey) == entry.Id;
 
     internal async Task<SourceList> List(CancellationToken cancellationToken)
     {
@@ -317,10 +398,10 @@ internal sealed class PlexLibrary
 
     private void RefreshStreams() => Volatile.Write(ref _streams, LoadStreams());
 
-    private FrozenDictionary<string, StreamEntry> LoadStreams() =>
-        _storage.ReadSelection().SelectMany(choice => _storage.ReadCatalog(choice)
-            .Select(entry => new StreamEntry(entry.Id, choice.ServerId, entry.PartPath)))
-            .ToFrozenDictionary(entry => entry.Id, StringComparer.Ordinal);
+    private ConcurrentDictionary<string, StreamEntry> LoadStreams() =>
+        new(_storage.ReadSelection().SelectMany(choice => _storage.ReadCatalog(choice)
+            .Select(entry => KeyValuePair.Create(entry.Id, new StreamEntry(entry.Id, choice, entry.PartPath, entry.RatingKey)))),
+            StringComparer.Ordinal);
 
     internal static SectionFiles PlanSection(string root, SectionChoice section, SectionItems items, int port)
     {
@@ -371,16 +452,14 @@ internal sealed class PlexLibrary
     private static void AddVideo(SectionFiles files, SectionChoice section, PlexItem item, string stem, string nfoType,
         int port, params XElement[] extra)
     {
-        // shortcut: one complete Plex version per item, extend when multipart playback is supported.
-        var part = item.Media?.FirstOrDefault(media => media.Part is [{ Key: { } path }] && PlexClient.IsPartPath(path))?
-            .Part?[0].Key;
+        var part = PlexClient.SelectPart(item);
         if (part is null)
         {
             return;
         }
 
         var id = BridgeStorage.StableId(section.ServerId, section.SectionId, item.RatingKey);
-        files.Entries.Add(new CatalogEntry(id, part));
+        files.Entries.Add(new CatalogEntry(id, part, item.RatingKey));
         files.Files.Add(stem + ".strm", Encoding.UTF8.GetBytes($"http://127.0.0.1:{port}/plex/{id}"));
         AddNfo(files, stem + ".nfo", nfoType, item, extra);
     }
@@ -423,7 +502,10 @@ internal sealed class PlexLibrary
 }
 
 internal sealed record SectionItems(PlexItem[] Movies, PlexItem[] Shows, PlexItem[] Seasons, PlexItem[] Episodes);
-internal sealed record StreamEntry(string Id, string ServerId, string PartPath);
+internal sealed record StreamEntry(string Id, SectionChoice Section, string PartPath, string? RatingKey)
+{
+    internal string ServerId => Section.ServerId;
+}
 internal sealed class SectionFiles
 {
     internal Dictionary<string, byte[]> Files { get; } = new(StringComparer.Ordinal);
