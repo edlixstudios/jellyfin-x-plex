@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
@@ -21,6 +22,15 @@ public sealed class Registration : IPluginServiceRegistrator
         services.AddHostedService(provider => provider.GetRequiredService<PlaybackProxy>());
         services.AddScoped<PlaybackFilter>();
         services.Configure<MvcOptions>(options => options.Filters.AddService<PlaybackFilter>());
+        var mediaEncoder = services.LastOrDefault(service => !service.IsKeyedService
+            && service.ServiceType == typeof(IMediaEncoder));
+        if (mediaEncoder is { ImplementationType: { } encoder, Lifetime: ServiceLifetime.Singleton })
+        {
+            services.Remove(mediaEncoder);
+            services.AddKeyedSingleton(typeof(IMediaEncoder), typeof(PlaybackProbeCache), encoder);
+            services.AddSingleton<IMediaEncoder, PlaybackProbeCache>();
+        }
+
         services.AddHttpClient(PlexClient.ClientName, client =>
         {
             client.Timeout = Timeout.InfiniteTimeSpan;

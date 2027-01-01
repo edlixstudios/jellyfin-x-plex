@@ -3,6 +3,7 @@ import json
 import re
 import ssl
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -78,7 +79,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.metadata(parse_qs(url.query))
         elif re.fullmatch(r"/library/metadata/[123][0-9][0-9]/thumb/1", path):
             self.respond(200, (ROOT / "poster.png").read_bytes(), "image/png")
-        elif path in ("/library/parts/101/1/file.mp4", "/library/parts/301/1/file.mp4"):
+        elif path in ("/library/parts/101/1/file.mp4", "/library/parts/101/2/file.mp4", "/library/parts/301/1/file.mp4"):
             self.video()
         else:
             self.respond(404)
@@ -88,7 +89,10 @@ class Fixture(BaseHTTPRequestHandler):
         if (ROOT / "unavailable").exists() and media_type == "1":
             self.respond(503)
             return
-        media = lambda key: {"Media": [{"Part": [{"key": f"/library/parts/{key}/1/file.mp4"}]}]}
+        def media(key):
+            revision = 2 if key == 101 and (ROOT / "replaced").exists() else 1
+            return {"Media": [{"Part": [{"key": f"/library/parts/{key}/{revision}/file.mp4"}]}]}
+
         movie_title = "Umbenannter Testfilm" if (ROOT / "renamed").exists() else "Plex Testfilm"
         metadata = {
             "1": [] if (ROOT / "removed").exists() else [
@@ -103,6 +107,13 @@ class Fixture(BaseHTTPRequestHandler):
         self.json({"MediaContainer": {"size": len(metadata), "totalSize": len(metadata), "offset": 0, "Metadata": metadata}})
 
     def video(self):
+        if (ROOT / "slow-probe").exists():
+            if (ROOT / "unavailable-part").exists():
+                self.respond(503)
+                print("Slow Plex media request", flush=True)
+                return
+            print("Slow Plex media request", flush=True)
+            time.sleep(1)
         original = (ROOT / "video.mp4").read_bytes()
         range_header = self.headers.get("Range")
         if not range_header:

@@ -1,5 +1,8 @@
+using Jellyfin.Data;
+using Jellyfin.Database.Implementations.Enums;
 using MediaBrowser.Controller.Drawing;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Model.Dto;
@@ -18,6 +21,7 @@ internal sealed class PlaybackFilter(
     ILibraryManager library,
     IUserManager users,
     ITranscodeManager transcoding,
+    IMediaEncoder encoder,
     IImageProcessor images) : IAsyncActionFilter
 {
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
@@ -30,6 +34,7 @@ internal sealed class PlaybackFilter(
         var importedItem = GetImported(routeItem);
         var importedSource = GetImported(sourceId);
         var importedJob = GetImported(ParseId(jobSource?.Id));
+        Movie? movieToPrepare = null;
         var position = context.ActionArguments.TryGetValue("imageIndex", out var index) && index is int imageIndex ? imageIndex : 0;
         // Jellyfin clients load covers with a cache tag rather than an authorization header.
         if (importedItem is not null
@@ -75,6 +80,11 @@ internal sealed class PlaybackFilter(
                 context.Result = new NotFoundResult();
                 return;
             }
+
+            if (action == "GetItem" && session.Username is not null && user.HasPermission(PermissionKind.EnableMediaPlayback))
+            {
+                movieToPrepare = importedItem as Movie;
+            }
         }
 
         var executed = await next();
@@ -87,6 +97,11 @@ internal sealed class PlaybackFilter(
                     break;
                 case BaseItemDto item:
                     PublishSources(item.MediaSources);
+                    if (movieToPrepare is not null && item.Id == movieToPrepare.Id && encoder is PlaybackProbeCache probes)
+                    {
+                        probes.Prepare(movieToPrepare);
+                    }
+
                     break;
                 case QueryResult<BaseItemDto> items:
                     foreach (var item in items.Items)

@@ -24,6 +24,9 @@ internal sealed class PlaybackProxy(
     internal bool IsPlaybackPath(string? path) =>
         Port != 0 && path?.StartsWith($"http://127.0.0.1:{Port}/plex/", StringComparison.Ordinal) == true;
 
+    internal StreamEntry? GetPlaybackEntry(string path) =>
+        IsPlaybackPath(path) && library.TryGetStream(path[(path.LastIndexOf('/') + 1)..], out var entry) ? entry : null;
+
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });

@@ -117,7 +117,7 @@ def build_releases(work):
     (work / "release.txt").write_text(FIRST)
 
 
-def exercise(jf, work, name):
+def exercise(jf, work, name, fixture):
     jf.request("Startup/User", "POST", {"Name": "plex-admin", "Password": "fixture-password"}, expected=204)
     jf.request("Startup/Complete", "POST", expected=204)
     jf.token = jf.login("plex-admin", "fixture-password")
@@ -161,7 +161,31 @@ def exercise(jf, work, name):
     assert jf.request(f"{cover}?tag={tag}", token="", raw=True)
     jf.request(cover, token="", expected=404)
     jf.request(f"{cover}?tag=invalid", token="", expected=404)
-    playback = jf.request(f"Items/{movie['Id']}/PlaybackInfo")
+    movie_url = f"Items/{movie['Id']}"
+    playback_url = movie_url + "/PlaybackInfo"
+    slow_probe = work / "slow-probe"
+
+    def probe_requests():
+        return run("docker", "logs", fixture, capture=True).stdout.count("Slow Plex media request")
+
+    slow_probe.touch()
+    try:
+        started = time.monotonic()
+        assert jf.request(movie_url)["Id"] == movie["Id"]
+        details = time.monotonic() - started
+        probed = wait_for(probe_requests, "Movie details did not start a Plex probe")
+        # Allow the delayed Plex response to arrive while the user is on the detail page.
+        time.sleep(1.1)
+        started = time.monotonic()
+        playback = jf.request(playback_url)
+        first = time.monotonic() - started
+        assert probe_requests() == probed, "First PlaybackInfo must reuse the probe from the detail page"
+        repeated = jf.request(playback_url, "POST", {})
+        print(f"With slow Plex media: details {details:.2f}s, first PlaybackInfo {first:.2f}s", flush=True)
+        assert probe_requests() == probed, "Repeated PlaybackInfo contacted Plex again to probe the same file"
+        assert repeated["MediaSources"][0]["MediaStreams"] == playback["MediaSources"][0]["MediaStreams"]
+    finally:
+        slow_probe.unlink()
     (source,) = playback["MediaSources"]
     assert "mp4" in source["Container"].split(",") and source["Path"] == "", source
     assert {stream["Type"] for stream in source["MediaStreams"]} >= {"Video", "Audio"}
@@ -223,6 +247,25 @@ def exercise(jf, work, name):
                        "Renamed movie was not scanned")
     assert renamed["Name"] == "Umbenannter Testfilm" and renamed["Id"] == movie_id
 
+    (work / "replaced").touch()
+    assert not jf.sync()["errors"]
+    unavailable_part = work / "unavailable-part"
+    slow_probe.touch()
+    try:
+        unavailable_part.touch()
+        jf.request(movie_url)
+        failed = wait_for(lambda: (count := probe_requests()) > probed and count,
+                          "Movie details must trigger a new probe for a changed Plex part")
+        unavailable_part.unlink()
+        jf.request(playback_url)
+        recovered = probe_requests()
+        assert recovered > failed, "A failed probe must be retried"
+        jf.request(playback_url)
+        assert probe_requests() == recovered, "The recovered probe should be reused"
+    finally:
+        unavailable_part.unlink(missing_ok=True)
+        slow_probe.unlink()
+
     (work / "release.txt").write_text(SECOND)
     assert any(version["version"] == SECOND for item in jf.request("Packages") if item["name"] == "Plex Bridge"
                for version in item["versions"])
@@ -232,6 +275,15 @@ def exercise(jf, work, name):
     plugins = jf.request("Plugins")
     assert any(plugin["Id"].replace("-", "") == PLUGIN_GUID.replace("-", "") and plugin["Version"] == SECOND for plugin in plugins)
     assert jf.items("Movie")[0]["Id"] == movie_id
+    before = probe_requests()
+    slow_probe.touch()
+    try:
+        jf.request(movie_url)
+        active = wait_for(lambda: (count := probe_requests()) > before and count, "Expected a new probe after restart")
+        jf.request(playback_url)
+        assert probe_requests() == active, "PlaybackInfo must share a probe still running after opening movie details"
+    finally:
+        slow_probe.unlink()
     assert jf.request(stream_url, expected=206, headers={"Range": "bytes=1-9"}, raw=True) == original[1:10]
 
     (work / "removed").touch()
@@ -282,7 +334,7 @@ def main():
                 "-v", f"{work / 'jellyfin'}:/config", "-v", f"{work / 'cache'}:/cache", f"jellyfin/jellyfin:{os.getenv('JELLYFIN_TEST_VERSION', '12.4')}", capture=True)
             jf = Jellyfin(jellyfin_url(name))
             wait_for(lambda: jf.request("Startup/User"), "Jellyfin did not start")
-            exercise(jf, work, name)
+            exercise(jf, work, name, fixture)
             log = run("docker", "logs", name, capture=True)
             assert all(secret not in log.stdout + log.stderr for secret in ("fixture-account-secret", "fixture-media-secret"))
         except Exception:
